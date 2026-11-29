@@ -26,14 +26,25 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Get Dependencies
-        run: flutter pub get
-
-      - name: Build APK
-        run: flutter build apk --release
+      - name: Build APK from Scratch
+        run: |
+          # 1. Buat proyek Flutter BARU (yang menghasilkan folder android/ otomatis)
+          flutter create --org com.duniamu --project-name duniamu_admin temp_build
+          
+          # 2. Salin kode kita ke proyek baru
+          cp lib/main.dart temp_build/lib/main.dart
+          cp pubspec.yaml temp_build/pubspec.yaml
+          
+          # 3. Masuk ke folder dan build
+          cd temp_build
+          flutter pub get
+          flutter build apk --release
+          
+          # 4. Kembalikan APK ke folder asli
+          cp build/app/outputs/flutter-apk/app-release.apk ../app-release.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Duniamu-Admin-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: app-release.apk
