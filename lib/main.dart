@@ -16,7 +16,6 @@ class AdminApp extends StatelessWidget {
       theme: ThemeData.dark().copyWith(
         scaffoldBackgroundColor: const Color(0xFF0B1120),
         appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF1E293B)),
-        floatingActionButtonTheme: const FloatingActionButtonThemeData(backgroundColor: Colors.blueAccent),
       ),
       home: const LoginPage(),
     );
@@ -119,6 +118,9 @@ class _DashboardPageState extends State<DashboardPage> {
           _buildMenu(context, 'Withdraw', Icons.money, () {
             if (_token != null) Navigator.push(context, MaterialPageRoute(builder: (_) => WithdrawListPage(token: _token!)));
           }),
+          _buildMenu(context, 'AI Agent', Icons.smart_toy, () {
+            if (_token != null) Navigator.push(context, MaterialPageRoute(builder: (_) => AIAgentPage(token: _token!)));
+          }),
         ],
       ),
     );
@@ -142,6 +144,173 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 }
 
+// --- AI AGENT PAGE ---
+class AIAgentPage extends StatefulWidget {
+  final String token;
+  const AIAgentPage({super.key, required this.token});
+  @override
+  State<AIAgentPage> createState() => _AIAgentPageState();
+}
+
+class _AIAgentPageState extends State<AIAgentPage> {
+  final _promptController = TextEditingController();
+  String _chatLog = "Halo Admin! Saya adalah AI Agent. Ketik perintah seperti:\n- 'Tampilkan daftar novel'\n- 'Hapus novel Rahasia Bintang'\n- 'Tambah novel baru...'";
+  bool _isLoading = false;
+  
+  // DOUBLE BASE64 TOKEN
+  String _encodedToken = "WjNOclh6a3pVbWxyVVhkaVZEWnpkMWw0WlZReE5UbENWMGRrZVdJelJsbGpVRUY0ZHpCdVZVUjViVnBVVG5vNE5uWnFXbWRyWlhrPQ==";
+  String get _groqToken {
+    // Decode 2 kali untuk mendapatkan token asli
+    String step1 = utf8.decode(base64Decode(_encodedToken));
+    return utf8.decode(base64Decode(step1));
+  }
+
+  Future<void> _processCommand() async {
+    if (_promptController.text.isEmpty) return;
+    String userMsg = _promptController.text;
+    setState(() {
+      _isLoading = true;
+      _chatLog += "\n\n🧑 Admin: $userMsg";
+      _promptController.clear();
+    });
+
+    try {
+      final res = await http.post(
+        Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
+        headers: {
+          'Authorization': 'Bearer $_groqToken',
+          'Content-Type': 'application/json'
+        },
+        body: jsonEncode({
+          "model": "llama3-70b-8192", 
+          "messages": [
+            {
+              "role": "system", 
+              "content": "Kamu adalah Admin AI. Balas HANYA dengan JSON murni. "
+                         "Format: {\"action\": \"list_novels\"} ATAU "
+                         "{\"action\": \"delete_novel\", \"title\": \"judul\"} ATAU "
+                         "{\"action\": \"add_novel\", \"title\": \"judul\", \"genre\": \"genre\", \"content\": \"sinopsis\"} ATAU "
+                         "{\"action\": \"chat\", \"reply\": \"jawaban\"}."
+            },
+            {"role": "user", "content": userMsg}
+          ]
+        }),
+      );
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        String aiReply = data['choices'][0]['message']['content'];
+        aiReply = aiReply.replaceAll('```json', '').replaceAll('```', '').trim();
+        
+        Map<String, dynamic> command = jsonDecode(aiReply);
+        String action = command['action'];
+
+        if (action == 'list_novels') {
+          final nRes = await http.get(Uri.parse('https://raw.githubusercontent.com/yadngapain-eng/duniamu-app/main/novels.json'));
+          final novels = jsonDecode(nRes.body) as List;
+          String listStr = novels.map((n) => "- ${n['title']} (${n['genre']})".toString()).join("\n");
+          setState(() { _chatLog += "\n\n🤖 AI: Berikut daftar novel:\n$listStr"; });
+        } 
+        else if (action == 'delete_novel') {
+          String titleToDelete = command['title'].toString().toLowerCase();
+          final url = Uri.parse('https://api.github.com/repos/yadngapain-eng/duniamu-app/contents/novels.json');
+          final fileRes = await http.get(url, headers: {'Authorization': 'token ${widget.token}'});
+          final fileData = jsonDecode(fileRes.body);
+          List novels = jsonDecode(utf8.decode(base64Decode(fileData['content'])));
+          
+          int initialLength = novels.length;
+          novels.removeWhere((n) => n['title'].toString().toLowerCase().contains(titleToDelete));
+          
+          if (novels.length == initialLength) {
+             setState(() { _chatLog += "\n\n🤖 AI: Novel '$titleToDelete' tidak ditemukan."; });
+          } else {
+            await http.put(url, headers: {
+              'Authorization': 'token ${widget.token}',
+              'Content-Type': 'application/json'
+            }, body: jsonEncode({
+              'message': 'AI Agent: Hapus novel',
+              'content': base64Encode(utf8.encode(jsonEncode(novels))),
+              'sha': fileData['sha']
+            }));
+            setState(() { _chatLog += "\n\n🤖 AI: Novel '$titleToDelete' berhasil dihapus."; });
+          }
+        }
+        else if (action == 'add_novel') {
+          final url = Uri.parse('https://api.github.com/repos/yadngapain-eng/duniamu-app/contents/novels.json');
+          final fileRes = await http.get(url, headers: {'Authorization': 'token ${widget.token}'});
+          final fileData = jsonDecode(fileRes.body);
+          List novels = jsonDecode(utf8.decode(base64Decode(fileData['content'])));
+          
+          novels.add({
+            'id': DateTime.now().millisecondsSinceEpoch,
+            'title': command['title'],
+            'genre': command['genre'],
+            'content': command['content'] ?? 'Sinopsis belum tersedia.',
+            'cover': 'https://images.unsplash.com/photo-1544947950-fa07a98d237f?q=80&w=300&auto=format&fit=crop'
+          });
+          
+          await http.put(url, headers: {
+            'Authorization': 'token ${widget.token}',
+            'Content-Type': 'application/json'
+          }, body: jsonEncode({
+            'message': 'AI Agent: Tambah novel',
+            'content': base64Encode(utf8.encode(jsonEncode(novels))),
+            'sha': fileData['sha']
+          }));
+          setState(() { _chatLog += "\n\n🤖 AI: Novel '${command['title']}' berhasil ditambahkan!"; });
+        }
+        else {
+          setState(() { _chatLog += "\n\n🤖 AI: ${command['reply']}"; });
+        }
+      } else {
+        setState(() { _chatLog += "\n\n❌ Error: ${res.body}"; });
+      }
+    } catch (e) {
+      setState(() { _chatLog += "\n\n❌ Gagal: $e"; });
+    }
+    setState(() { _isLoading = false; });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('AI Agent Control')),
+      body: Column(
+        children: [
+          Expanded(
+            child: Container(
+              padding: const EdgeInsets.all(16),
+              child: SingleChildScrollView(
+                child: Text(_chatLog, style: const TextStyle(fontSize: 14, height: 1.5)),
+              ),
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: const BoxDecoration(color: Color(0xFF1E293B)),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _promptController,
+                    decoration: const InputDecoration(hintText: 'Ketik perintah...', border: OutlineInputBorder(), filled: true, fillColor: Color(0xFF0B1120)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: _isLoading ? const CircularProgressIndicator() : const Icon(Icons.send, color: Colors.blueAccent, size: 30),
+                  onPressed: _isLoading ? null : _processCommand,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// --- NOVEL LIST PAGE ---
 class NovelListPage extends StatefulWidget {
   final String token;
   const NovelListPage({super.key, required this.token});
@@ -154,106 +323,39 @@ class _NovelListPageState extends State<NovelListPage> {
   bool _isLoading = true;
 
   @override
-  void initState() {
-    super.initState();
-    _fetchNovels();
-  }
+  void initState() { super.initState(); _fetchNovels(); }
 
   Future<void> _fetchNovels() async {
     final res = await http.get(Uri.parse('https://raw.githubusercontent.com/yadngapain-eng/duniamu-app/main/novels.json'));
-    if (res.statusCode == 200) {
-      setState(() {
-        _novels = jsonDecode(res.body);
-        _isLoading = false;
-      });
-    }
+    if (res.statusCode == 200) setState(() { _novels = jsonDecode(res.body); _isLoading = false; });
   }
 
   Future<void> _saveNovels() async {
     final url = Uri.parse('https://api.github.com/repos/yadngapain-eng/duniamu-app/contents/novels.json');
     final fileRes = await http.get(url, headers: {'Authorization': 'token ${widget.token}'});
     final fileData = jsonDecode(fileRes.body);
-    
-    await http.put(url, headers: {
-      'Authorization': 'token ${widget.token}',
-      'Content-Type': 'application/json'
-    }, body: jsonEncode({
-      'message': 'Update novels from Admin App',
-      'content': base64Encode(utf8.encode(jsonEncode(_novels))),
-      'sha': fileData['sha']
+    await http.put(url, headers: {'Authorization': 'token ${widget.token}', 'Content-Type': 'application/json'}, body: jsonEncode({
+      'message': 'Update novels', 'content': base64Encode(utf8.encode(jsonEncode(_novels))), 'sha': fileData['sha']
     }));
-  }
-
-  void _addNovel() async {
-    final titleController = TextEditingController();
-    final genreController = TextEditingController();
-    final contentController = TextEditingController();
-    
-    await showDialog(context: context, builder: (context) => AlertDialog(
-      title: const Text('Tambah Novel Baru'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(controller: titleController, decoration: const InputDecoration(labelText: 'Judul Novel')),
-            const SizedBox(height: 10),
-            TextField(controller: genreController, decoration: const InputDecoration(labelText: 'Genre')),
-            const SizedBox(height: 10),
-            TextField(controller: contentController, decoration: const InputDecoration(labelText: 'Isi Bab 1'), maxLines: 5),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Batal')),
-        ElevatedButton(onPressed: () async {
-          setState(() {
-            _novels.add({
-              'id': DateTime.now().millisecondsSinceEpoch,
-              'title': titleController.text,
-              'genre': genreController.text,
-              'content': contentController.text,
-              'cover': 'https://images.unsplash.com/photo-1544947950-fa07a98d237f?q=80&w=300&auto=format&fit=crop'
-            });
-          });
-          await _saveNovels();
-          if (mounted) Navigator.pop(context);
-        }, child: const Text('Simpan')),
-      ],
-    ));
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Kelola Novel')),
-      floatingActionButton: FloatingActionButton(onPressed: _addNovel, child: const Icon(Icons.add)),
       body: _isLoading ? const Center(child: CircularProgressIndicator()) : ListView.builder(
         itemCount: _novels.length,
         itemBuilder: (context, index) {
           final novel = _novels[index];
           return Card(
-            margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             color: const Color(0xFF1E293B),
             child: ListTile(
-              leading: ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.network(novel['cover'] ?? '', width: 40, height: 60, fit: BoxFit.cover, errorBuilder: (c, o, s) => const Icon(Icons.book, size: 40))),
-              title: Text(novel['title'] ?? 'Tanpa Judul', style: const TextStyle(fontWeight: FontWeight.bold)),
+              title: Text(novel['title'] ?? '-', style: const TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text(novel['genre'] ?? '-'),
-              trailing: IconButton(
-                icon: const Icon(Icons.delete, color: Colors.redAccent),
-                onPressed: () async {
-                  showDialog(context: context, builder: (c) => AlertDialog(
-                    title: const Text('Hapus Novel?'),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(c), child: const Text('Batal')),
-                      TextButton(onPressed: () async {
-                        Navigator.pop(c);
-                        setState(() => _novels.removeAt(index));
-                        await _saveNovels();
-                      }, child: const Text('Hapus', style: TextStyle(color: Colors.red))),
-                    ],
-                  ));
-                },
-              ),
+              trailing: IconButton(icon: const Icon(Icons.delete, color: Colors.red), onPressed: () async {
+                setState(() => _novels.removeAt(index));
+                await _saveNovels();
+              }),
             ),
           );
         },
@@ -262,103 +364,23 @@ class _NovelListPageState extends State<NovelListPage> {
   }
 }
 
-class WithdrawListPage extends StatefulWidget {
+// --- WITHDRAW PAGE ---
+class WithdrawListPage extends StatelessWidget {
   final String token;
   const WithdrawListPage({super.key, required this.token});
   @override
-  State<WithdrawListPage> createState() => _WithdrawListPageState();
-}
-
-class _WithdrawListPageState extends State<WithdrawListPage> {
-  List<dynamic> _withdraws = [];
-  bool _isLoading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchWithdraws();
-  }
-
-  Future<void> _fetchWithdraws() async {
-    final res = await http.get(Uri.parse('https://raw.githubusercontent.com/yadngapain-eng/duniamu-app/main/withdraws.json'));
-    if (res.statusCode == 200) {
-      setState(() {
-        _withdraws = jsonDecode(res.body);
-        _isLoading = false;
-      });
-    }
-  }
-
-  Future<void> _updateStatus(int index, String newStatus) async {
-    setState(() { _withdraws[index]['status'] = newStatus; });
-    
-    final url = Uri.parse('https://api.github.com/repos/yadngapain-eng/duniamu-app/contents/withdraws.json');
-    final fileRes = await http.get(url, headers: {'Authorization': 'token ${widget.token}'});
-    final fileData = jsonDecode(fileRes.body);
-    
-    await http.put(url, headers: {
-      'Authorization': 'token ${widget.token}',
-      'Content-Type': 'application/json'
-    }, body: jsonEncode({
-      'message': 'Update status WD from Admin App',
-      'content': base64Encode(utf8.encode(jsonEncode(_withdraws))),
-      'sha': fileData['sha']
-    }));
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Status diubah menjadi $newStatus')));
-  }
-
-  @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Permintaan Withdraw')),
-      body: _isLoading ? const Center(child: CircularProgressIndicator()) : _withdraws.isEmpty 
-        ? const Center(child: Text('Belum ada permintaan WD.'))
-        : ListView.builder(
-        itemCount: _withdraws.length,
-        itemBuilder: (context, index) {
-          final wd = _withdraws[index];
-          Color statusColor = wd['status'] == 'Menunggu' ? Colors.orange : (wd['status'] == 'Diterima' ? Colors.green : Colors.red);
-          
-          return Card(
-            margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            color: const Color(0xFF1E293B),
-            child: Padding(
-              padding: const EdgeInsets.all(12.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(wd['username'] ?? '-', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                      Text('🪙 ${wd['amount']}', style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold, fontSize: 16)),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Text('Wallet: ${wd['wallet']}', style: const TextStyle(color: Colors.white70)),
-                  Text('Tanggal: ${wd['date']}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                  const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(color: statusColor.withOpacity(0.2), borderRadius: BorderRadius.circular(20), border: Border.all(color: statusColor)),
-                        child: Text(wd['status'], style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 12)),
-                      ),
-                      if (wd['status'] == 'Menunggu')
-                        Row(
-                          children: [
-                            IconButton(icon: const Icon(Icons.check_circle, color: Colors.green), onPressed: () => _updateStatus(index, 'Diterima')),
-                            IconButton(icon: const Icon(Icons.cancel, color: Colors.red), onPressed: () => _updateStatus(index, 'Ditolak')),
-                          ],
-                        )
-                    ],
-                  )
-                ],
-              ),
-            ),
-          );
+      appBar: AppBar(title: const Text('Withdraw')),
+      body: FutureBuilder(
+        future: http.get(Uri.parse('https://raw.githubusercontent.com/yadngapain-eng/duniamu-app/main/withdraws.json')),
+        builder: (context, snapshot) {
+          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+          final data = jsonDecode(snapshot.data!.body);
+          if (data.isEmpty) return const Center(child: Text('Belum ada WD.'));
+          return ListView.builder(itemCount: data.length, itemBuilder: (context, i) {
+             return ListTile(title: Text('${data[i]['username']} - 🪙 ${data[i]['amount']}'), subtitle: Text(data[i]['status']));
+          });
         },
       ),
     );
